@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Monitor</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --canvas: #f7f3ee; --surface: #fffcf8; --subtle: #f1e9df; --border: #dfd4c7;
+  --text: #2d2722; --muted: #675d53; --accent: #9f442e; --accent-bg: #f3ddd2;
+  --ok: #28624d; --ok-bg: #e1eee5; --shadow: 0 4px 18px #4a34200b;
+  font: 15px/1.5 system-ui, sans-serif;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #211e1b; --surface: #2b2723; --subtle: #37302a; --border: #4d4239;
+  --text: #f7ece0; --muted: #c3b5a7; --accent: #ffb299; --accent-bg: #512e25;
+  --ok: #ade0c4; --ok-bg: #273e32; --shadow: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text); background: var(--canvas); }
+[hidden] { display: none !important; }
+main { max-width: 1160px; margin: auto; padding: clamp(16px, 4vw, 38px); }
+header { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+h1 { font: 500 clamp(30px, 5vw, 46px)/1.15 Georgia, serif; letter-spacing: -0.035em; margin: 0; }
+h2, h3 { margin: 0; line-height: 1.3; }
+h2 { font-size: 1.15rem; } h3 { font-size: .95rem; }
+p { margin: 0; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; color: var(--text); background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 6px 12px; }
+button:disabled { cursor: wait; opacity: .6; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+nav { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--border); background: var(--subtle); border-radius: 10px; }
+nav button { border-color: transparent; background: transparent; }
+nav button[aria-pressed="true"] { border-color: var(--border); background: var(--surface); box-shadow: var(--shadow); }
+.quiet, #connection { color: var(--muted); font-size: .85rem; }
+#connection { margin-top: 6px; }
+#notice { margin-top: 14px; background: var(--accent-bg); color: var(--accent); padding: 8px 12px;
+  border-radius: 8px; overflow-wrap: anywhere; }
+.workspace { display: grid; grid-template-columns: minmax(215px, 1fr) minmax(0, 2fr);
+  align-items: start; gap: 16px; margin-top: 20px; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: var(--shadow); padding: 16px; min-width: 0; }
+.split { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+#task-list { display: grid; gap: 8px; margin-top: 12px; max-height: 640px; overflow: auto; padding: 2px; }
+.task { display: grid; gap: 6px; width: 100%; text-align: start; padding: 10px 12px; background: var(--canvas); overflow-wrap: anywhere; }
+.task[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 3px 0 var(--accent); background: var(--surface); }
+.badge { display: inline-block; width: max-content; color: var(--muted); background: var(--subtle); border-radius: 5px;
+  font-size: .72rem; font-weight: 650; padding: 1px 6px; text-transform: capitalize; }
+.badge.running, .badge.starting, .badge.completed { color: var(--ok); background: var(--ok-bg); }
+.badge.failed, .badge.cancelled, .badge.interrupted { color: var(--accent); background: var(--accent-bg); }
+#detail h2 { overflow-wrap: anywhere; }
+dl { display: grid; gap: 10px; margin: 12px 0; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); }
+dl div { background: var(--canvas); border-radius: 7px; padding: 7px 10px; min-width: 0; }
+dt { color: var(--muted); font-size: .77rem; } dd { margin: 2px 0 0; overflow-wrap: anywhere; font-weight: 600; }
+section + section, form { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+ul { padding-inline-start: 20px; margin: 8px 0; }
+.activity { max-height: 250px; overflow: auto; margin-top: 8px; }
+.activity article, details { border-bottom: 1px solid var(--border); padding: 7px 2px; }
+.activity article:last-child { border-bottom: 0; }
+pre { font: .84rem/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
+summary { cursor: pointer; overflow-wrap: anywhere; }
+label { display: grid; gap: 4px; color: var(--muted); font-size: .85rem; }
+input, select, textarea { min-width: 0; width: 100%; padding: 6px 8px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--canvas); color: var(--text); }
+textarea { resize: vertical; }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.fields .wide { grid-column: span 2; }
+.primary { background: var(--accent-bg); color: var(--accent); font-weight: 650; }
+#analytics { margin-top: 20px; }
+.scroll { overflow: auto; }
+table { border-collapse: collapse; width: 100%; text-align: left; font-size: .87rem; }
+td, th { padding: 7px 10px; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); white-space: nowrap; }
+@media (max-width: 620px) {
+  .workspace { grid-template-columns: 1fr; }
+  #task-list { max-height: 245px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Claude Monitor</h1><p id="connection" role="status">Connecting to Antigravity…</p></div>
+    <nav aria-label="Monitor views">
+      <button id="show-tasks" type="button" aria-pressed="true">Tasks</button>
+      <button id="show-analytics" type="button" aria-pressed="false">Analytics</button>
+    </nav>
+  </header>
+  <p id="notice" role="status" hidden></p>
+  <div id="tasks" class="workspace">
+    <aside class="panel" aria-labelledby="tasks-heading">
+      <div class="split"><h2 id="tasks-heading">Sessions</h2><span id="count" class="quiet"></span></div>
+      <div id="task-list"></div>
+    </aside>
+    <div id="detail" class="panel">
+      <p id="empty-detail" class="quiet">Select a session to see its rounds and activity.</p>
+      <div id="session" hidden>
+        <div class="split">
+          <div><span id="status" class="badge"></span><h2 id="title"></h2><p id="id" class="quiet"></p></div>
+          <div class="actions">
+            <button type="button" id="cancel" hidden>Cancel</button>
+            <button type="button" id="keep-running" hidden>Keep running</button>
+            <button type="button" id="confirm-cancel" class="primary" hidden>Confirm cancel</button>
+          </div>
+        </div>
+        <section aria-label="Session metrics"><dl id="metrics"></dl><p id="workspace" class="quiet"></p></section>
+        <section id="rounds-section" hidden><h3>Rounds</h3><div id="rounds" class="scroll"></div></section>
+        <section><div class="split"><h3>Activity</h3><span class="quiet" id="activity-count"></span></div><div id="activity" class="activity"></div></section>
+        <section id="prompts-section" hidden><h3>Prompts and report</h3><div id="prompts"></div></section>
+        <form id="feedback">
+          <h3>Session feedback</h3>
+          <div class="fields">
+            <label>Rating<select name="rating"><option value="">Choose a rating</option>
+              <option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+            <label>Verdict<select name="verdict"><option value="">Choose a verdict</option>
+              <option value="accepted">Accepted</option><option value="rework">Rework</option><option value="partial">Partial</option>
+              <option value="rejected">Rejected</option><option value="abandoned">Abandoned</option></select></label>
+            <label class="wide">Tags<input name="tags" placeholder="Comma-separated"></label>
+            <label class="wide">Notes<textarea name="notes" rows="2"></textarea></label>
+          </div>
+          <button class="primary" type="button" id="save-feedback">Save feedback</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  <div id="analytics" class="panel" hidden>
+    <section><h2>Task performance</h2><dl id="kpis"></dl></section>
+    <section><h3>Model × effort</h3><div id="model-table" class="scroll"></div></section>
+    <p class="quiet">Includes completed, cancelled and partially completed sessions.</p>
+  </div>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const format = new Intl.NumberFormat();
+const percent = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
+const money = new Intl.NumberFormat(undefined, {style: "currency", currency: "USD", maximumFractionDigits: 4});
+const num = value => value == null ? "—" : format.format(value);
+const seconds = value => value == null ? "—" : format.format(value) + " s";
+const usd = value => value == null ? "—" : money.format(value);
+const form = el("feedback");
+const host = window.parent;
+const pending = new Map();
+let targetOrigin = "*", nextId = 2, ready = false, disposed = false, timer, inFlight = false;
+let snapshot, selected = "", editing = false, confirming = false, cancelledRound, activityKey, promptKey;
+let resizeObserver;
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function post(message) { host.postMessage({jsonrpc: "2.0", ...message}, targetOrigin); }
+function notice(text = "") {
+  el("notice").textContent = text;
+  el("notice").hidden = !text;
+}
+function payload(result) {
+  if (result?.structuredContent) return result.structuredContent;
+  try { return JSON.parse(result?.content?.[0]?.text); } catch { return null; }
+}
+function call(name, args) {
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error("The host timed out while calling " + name + "."));
+    }, 10000);
+    pending.set(id, {resolve, reject, timeout});
+    post({id, method: "tools/call", params: {name, arguments: args}});
+  }).then(result => {
+    const data = payload(result);
+    if (result?.isError || !data) throw new Error(data?.error || "Could not complete the request.");
+    return data;
+  });
+}
+
+function metrics(node, pairs) {
+  node.replaceChildren(...pairs.map(([key, value]) => {
+    const pair = element("div");
+    pair.append(element("dt", key), element("dd", value));
+    return pair;
+  }));
+}
+
+function table(node, headers, rows) {
+  if (!rows.length) { node.replaceChildren(element("p", "No sessions yet.", "quiet")); return; }
+  const root = element("table");
+  const head = root.createTHead().insertRow();
+  headers.forEach(label => { const cell = element("th", label); cell.scope = "col"; head.append(cell); });
+  const body = root.createTBody();
+  rows.forEach(values => { const row = body.insertRow(); values.forEach(value => row.append(element("td", value))); });
+  node.replaceChildren(root);
+}
+
+function setSelection(id) {
+  if (id === selected) return;
+  selected = id;
+  editing = confirming = false;
+  activityKey = promptKey = null;
+  el("activity").replaceChildren();
+  el("prompts").replaceChildren();
+  notice();
+}
+
+function sessionDetail(task, detail) {
+  el("session").hidden = !task;
+  el("empty-detail").hidden = !!task;
+  if (!task) return;
+  el("title").textContent = task.task_title || task.task_id;
+  el("id").textContent = task.session_id ? task.task_id + " · " + task.session_id : task.task_id;
+  const status = el("status");
+  status.textContent = task.status;
+  status.className = "badge " + task.status;
+  const cancelling = cancelledRound === task.task_id + ":" + task.round;
+  el("cancel").hidden = !task.alive || confirming || cancelling;
+  el("confirm-cancel").hidden = !task.alive || !confirming || cancelling;
+  el("keep-running").hidden = el("confirm-cancel").hidden;
+  el("workspace").textContent = [task.workdir, task.worktree_branch].filter(Boolean).join(" · ");
+  const usage = task.alive ? task.usage : task.total_usage ?? task.usage;
+  metrics(el("metrics"), [
+    ["Model", task.effective_model ?? "—"], ["Effort", task.effective_reasoning_effort ?? "—"],
+    ["Round time", seconds(task.elapsed_seconds)], ["Tokens", num(usage?.total_tokens)],
+    ["Cost", usd(task.total_cost_usd)],
+  ]);
+  const rounds = detail?.runtime?.rounds || [];
+  el("rounds-section").hidden = !rounds.length;
+  table(el("rounds"), ["Round", "Status", "Duration", "Tokens", "Cost"], rounds.map(round =>
+    [round.round, round.status, seconds(round.duration_seconds), num(round.usage?.total_tokens), usd(round.cost_usd)]));
+  const messages = detail?.messages || [];
+  el("activity-count").textContent = detail?.messages_truncated ? "Recent events" : "";
+  const currentKey = JSON.stringify([messages, task.current_activity]);
+  if (currentKey !== activityKey) {
+    activityKey = currentKey;
+    el("activity").replaceChildren(...(messages.length ? messages.slice().reverse().map(item => {
+      const row = element("article");
+      row.append(element("strong", "R" + item.round + " · " + item.title));
+      if (item.body) row.append(element("pre", item.body));
+      return row;
+    }) : [element("p", task.current_activity || "No events yet.", "quiet")]));
+  }
+  const artifacts = (detail?.prompts || []).map(prompt => [prompt.filename, prompt.text + (prompt.truncated ? "\n…" : "")]);
+  if (detail?.report) artifacts.push(["Round report", JSON.stringify(detail.report, null, 2)]);
+  if (detail?.stderr_tail) artifacts.push(["stderr tail", detail.stderr_tail]);
+  el("prompts-section").hidden = !artifacts.length;
+  const currentPrompts = JSON.stringify(artifacts);
+  if (currentPrompts !== promptKey) {
+    promptKey = currentPrompts;
+    const opened = new Set(Array.from(el("prompts").querySelectorAll("details[open] summary"), item => item.textContent));
+    el("prompts").replaceChildren(...artifacts.map(([name, body]) => {
+      const item = element("details");
+      item.open = opened.has(name);
+      item.append(element("summary", name), element("pre", body));
+      return item;
+    }));
+  }
+  if (!editing) {
+    const feedback = task.feedback || {};
+    form.elements.rating.value = feedback.rating || "";
+    form.elements.verdict.value = feedback.verdict || "";
+    form.elements.tags.value = (feedback.tags || []).join(", ");
+    form.elements.notes.value = feedback.notes || "";
+  }
+}
+
+function render() {
+  const tasks = snapshot?.tasks || [];
+  el("count").textContent = snapshot ? tasks.length + " of " + snapshot.total : "";
+  if (!tasks.length) {
+    el("task-list").replaceChildren(element("p", snapshot ? "No sessions yet." : "Waiting for the host.", "quiet"));
+  } else {
+    const focused = document.activeElement?.dataset?.task;
+    el("task-list").replaceChildren(...tasks.map(task => {
+      const button = element("button", null, "task");
+      button.type = "button";
+      button.dataset.task = task.task_id;
+      button.setAttribute("aria-pressed", task.task_id === selected);
+      button.append(element("strong", task.task_title || task.task_id),
+        element("span", task.status, "badge " + task.status),
+        element("span", [task.project, task.effective_model, task.effective_reasoning_effort].filter(Boolean).join(" · "), "quiet"));
+      if (task.error_summary) button.append(element("span", task.error_summary.slice(0, 160), "quiet"));
+      button.addEventListener("click", () => { setSelection(task.task_id); render(); refresh(); });
+      return button;
+    }));
+    if (focused) Array.from(el("task-list").children).find(button => button.dataset.task === focused)?.focus();
+  }
+  const task = snapshot?.selected_task?.task_id === selected ? snapshot.selected_task : tasks.find(task => task.task_id === selected);
+  sessionDetail(task, snapshot?.task_detail?.task_id === selected ? snapshot.task_detail : null);
+
+  const analytics = snapshot?.analytics;
+  const overall = analytics?.overall || {};
+  metrics(el("kpis"), [
+    ["Sessions", num(overall.task_count)], ["First-pass rate", percent.format(overall.first_pass_rate ?? 0)],
+    ["Total time", seconds(overall.total_duration_seconds)], ["Total tokens", num(overall.total_tokens)],
+    ["Total cost", usd(overall.total_cost_usd)], ["Average rating", num(overall.avg_rating)],
+  ]);
+  table(el("model-table"), ["Model", "Effort", "Sessions", "Avg time", "Avg tokens", "Cost", "Avg rating"],
+    (analytics?.by_model_effort || []).map(row => [row.model, row.reasoning_effort, num(row.task_count),
+      seconds(row.avg_duration_seconds), num(row.avg_total_tokens), usd(row.total_cost_usd), num(row.avg_rating)]));
+}
+
+function applySnapshot(data) {
+  if (!Array.isArray(data?.tasks)) return;
+  snapshot = data;
+  el("connection").textContent = data.active_count ? data.active_count + " active" : "No active sessions";
+  render();
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  if (!ready || disposed || inFlight) return;
+  inFlight = true;
+  const task = selected;
+  try {
+    const data = await call("claude_monitor", {limit: 50, ...(task ? {task_id: task, include_detail: true} : {})});
+    if (selected === task) applySnapshot(data);
+  } catch (error) {
+    if (!disposed) el("connection").textContent = error.message;
+  } finally {
+    inFlight = false;
+    if (!disposed) timer = setTimeout(refresh, selected !== task ? 0 : snapshot?.active_count ? 1000 : 8000);
+  }
+}
+
+for (const view of ["tasks", "analytics"]) {
+  el("show-" + view).addEventListener("click", () => {
+    for (const name of ["tasks", "analytics"]) {
+      el(name).hidden = name !== view;
+      el("show-" + name).setAttribute("aria-pressed", name === view);
+    }
+  });
+}
+el("cancel").addEventListener("click", () => { confirming = true; render(); el("confirm-cancel").focus(); });
+function keepRunning() { confirming = false; render(); el("cancel").focus(); }
+el("keep-running").addEventListener("click", keepRunning);
+el("confirm-cancel").addEventListener("keydown", event => { if (event.key === "Escape") keepRunning(); });
+el("confirm-cancel").addEventListener("click", async () => {
+  const task = selected;
+  el("confirm-cancel").disabled = true;
+  try {
+    const result = await call("claude_cancel", {task_id: task});
+    if (result.cancelled && task === selected) {
+      const session = snapshot.selected_task?.task_id === task ? snapshot.selected_task
+        : snapshot.tasks.find(item => item.task_id === task);
+      cancelledRound = task + ":" + session?.round;
+      notice("Cancellation requested.");
+    }
+  } catch (error) { notice(error.message); }
+  finally { confirming = false; el("confirm-cancel").disabled = false; render(); refresh(); }
+});
+
+form.addEventListener("input", () => { editing = true; });
+form.addEventListener("submit", event => event.preventDefault());
+el("save-feedback").addEventListener("click", async () => {
+  const task = selected;
+  const fields = new FormData(form);
+  const button = el("save-feedback");
+  button.disabled = true;
+  try {
+    const data = await call("claude_feedback", {
+      task_id: task, notes: fields.get("notes"), tags: fields.get("tags").split(",").map(tag => tag.trim()).filter(Boolean),
+      ...(fields.get("rating") ? {rating: Number(fields.get("rating"))} : {}),
+      ...(fields.get("verdict") ? {verdict: fields.get("verdict")} : {}),
+    });
+    if (selected === task) {
+      const session = snapshot.selected_task?.task_id === task ? snapshot.selected_task
+        : snapshot.tasks.find(item => item.task_id === task);
+      if (session) session.feedback = data.feedback;
+      editing = false;
+      notice("Feedback saved.");
+      render();
+    }
+  } catch (error) { notice(error.message); }
+  finally { button.disabled = false; refresh(); }
+});
+
+function theme(context) {
+  if (context?.theme === "light" || context?.theme === "dark") document.documentElement.dataset.theme = context.theme;
+}
+
+window.addEventListener("message", event => {
+  const message = event.data;
+  if (disposed || event.source !== host || message?.jsonrpc !== "2.0"
+      || (targetOrigin !== "*" && event.origin !== targetOrigin)) return;
+  const {method, params, id, result, error} = message;
+  if (method === "ping" || method === "ui/resource-teardown") {
+    if (id != null) post({id, result: {}});
+    if (method === "ui/resource-teardown") {
+      disposed = true;
+      clearTimeout(timer);
+      resizeObserver?.disconnect();
+      pending.forEach(request => { clearTimeout(request.timeout); request.reject(new Error("Monitor closed.")); });
+      pending.clear();
+    }
+  } else if (method === "ui/notifications/host-context-changed") {
+    theme(params);
+  } else if (method === "ui/notifications/tool-input") {
+    setSelection(params?.arguments?.task_id || "");
+  } else if (method === "ui/notifications/tool-result") {
+    const data = payload(params);
+    if (data?.selected_task) setSelection(data.selected_task.task_id);
+    applySnapshot(data);
+  } else if (id === 1 && !ready && !method) {
+    if (error) { el("connection").textContent = error.message; return; }
+    if (event.origin && event.origin !== "null") targetOrigin = event.origin;
+    theme(result?.hostContext);
+    ready = true;
+    post({method: "ui/notifications/initialized", params: {}});
+    if (typeof ResizeObserver === "function") {
+      resizeObserver = new ResizeObserver(() => {
+        if (!disposed) post({method: "ui/notifications/size-changed",
+          params: {width: document.documentElement.clientWidth, height: Math.ceil(document.body.getBoundingClientRect().height)}});
+      });
+      resizeObserver.observe(document.body);
+    }
+    refresh();
+  } else if (!method && pending.has(id)) {
+    const request = pending.get(id);
+    pending.delete(id);
+    clearTimeout(request.timeout);
+    if (error) request.reject(new Error(error.message));
+    else request.resolve(result);
+  }
+});
+
+render();
+if (host === window) {
+  el("connection").textContent = "Open Claude Monitor from Antigravity to connect.";
+} else {
+  post({id: 1, method: "ui/initialize", params: {
+    appInfo: {name: "claude-castor-monitor", version: "1.0.0"},
+    appCapabilities: {availableDisplayModes: ["inline"]}, protocolVersion: "2026-01-26",
+  }});
+}
+</script>
+</body>
+</html>

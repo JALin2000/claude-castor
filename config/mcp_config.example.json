@@ -1,0 +1,45 @@
+{
+  "mcpServers": {
+    "claude-castor": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "<HOME>/.gemini/config/claude-castor/server.py"
+      ],
+      "env": {
+        "CLAUDE_BIN": "/path/to/claude",
+        "PYTHONUNBUFFERED": "1"
+      },
+      "timeoutSeconds": -1,
+      "tools": {
+        "claude_dispatch": {
+          "eager": true,
+          "background": "always"
+        },
+        "claude_resume": {
+          "eager": true,
+          "background": "always"
+        },
+        "claude_feedback": {
+          "eager": true,
+          "background": "off"
+        },
+        "claude_status": {
+          "eager": true,
+          "background": "off"
+        },
+        "claude_cancel": {
+          "eager": true,
+          "background": "off"
+        },
+        "claude_cleanup_worktree": {
+          "eager": true,
+          "background": "off"
+        },
+        "claude_monitor": {
+          "eager": true,
+          "background": "off"
+        }
+      }
+    }
+  }
+}
