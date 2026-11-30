@@ -1,5 +1,7 @@
+import base64
 import csv
 import json
+import os
 from pathlib import Path
 
 from support import IsolatedTest, PYTHON, ROOT, TOOLS, read_json
@@ -50,7 +52,8 @@ class InstallationTests(IsolatedTest):
         self.assertIn("<!-- claude-castor:start -->", self.rules.read_text())
         self.assertIn("<!-- claude-castor:end -->", self.rules.read_text())
         self.assertEqual((self.config / "mcp_config.json.claude-castor.bak").read_text(), json.dumps(original_mcp))
-        for relative in ["server.py", "telemetry.py", "claude_stream.py", "monitor.html", "report.schema.json", "analytics.py", "hook.py"]:
+        for relative in ["server.py", "telemetry.py", "claude_stream.py", "platform_support.py", "monitor.html",
+                         "report.schema.json", "analytics.py", "hook.py"]:
             self.assertTrue((self.install / relative).is_file())
         skill = self.config / "skills/claude-orchestrator/SKILL.md"
         self.assertTrue(skill.is_file())
@@ -88,10 +91,15 @@ class InstallationTests(IsolatedTest):
         self.assertEqual(self.mcp.read_bytes(), b"")
         self.assertEqual(self.hooks.read_bytes(), b"")
         self.assertFalse(self.install.exists())
-        self.installer("--symlink", "--skip-gemini-md")
+        linked = self.installer("--symlink", "--skip-gemini-md", check=os.name != "nt")
+        if linked.returncode:
+            self.assertIn("Windows denied symlink creation", linked.stderr)
+            self.installer("--skip-gemini-md")
+        else:
+            self.assertEqual((self.install / "server.py").resolve(), ROOT / "mcp/server.py")
+            self.assertTrue((self.install / "server.py").is_symlink())
         self.assertEqual(set(read_json(self.mcp)["mcpServers"]), {"claude-castor"})
         self.assertEqual(set(read_json(self.hooks)), {"claude-castor"})
-        self.assertEqual((self.install / "server.py").readlink(), ROOT / "mcp/server.py")
         self.assertEqual(self.rules.read_text(), "leave me")
         self.script("doctor.py", "--gemini-dir", self.gemini, "--json", env=self.install_env)
         self.installer("--uninstall", "--skip-gemini-md")
@@ -108,7 +116,7 @@ class InstallationTests(IsolatedTest):
         self.installer("--install-statusline", "--force-statusline")
         statusline = read_json(self.status_settings)["statusLine"]
         self.assertTrue(statusline["stack_with_default"])
-        self.assertIn("statusline.py", statusline["command"])
+        self.assertIn("statusline.py", self.configured_script(statusline["command"]))
         doctor = self.script("doctor.py", "--gemini-dir", self.gemini, "--json", env=self.install_env)
         checks = {entry["name"]: entry["status"] for entry in json.loads(doctor.stdout)["checks"]}
         self.assertEqual(checks["cli_statusline"], "PASS")
@@ -135,7 +143,13 @@ class InstallationTests(IsolatedTest):
         self.assertEqual(entry["env"]["CLAUDE_CASTOR_MONITOR_HTML"], "/custom/view.html")
         self.assertEqual(entry["env"]["CLAUDE_CASTOR_STATE_DIR"], str(self.state))
         command = read_json(self.hooks)["claude-castor"]["PreInvocation"][0]["command"]
-        self.assertIn(str(self.state), command)
+        expected_state = str(self.state).replace("'", "''") if os.name == "nt" else str(self.state)
+        self.assertIn(expected_state, self.configured_script(command))
+
+    def configured_script(self, command):
+        if os.name == "nt":
+            return base64.b64decode(command.split()[-1]).decode("utf-16-le")
+        return command
 
     def test_doctor_repo_only_works_with_mock(self):
         result = json.loads(self.script("doctor.py", "--repo-only", "--json").stdout)
@@ -167,8 +181,8 @@ class TelemetryToolkitTests(IsolatedTest):
         self.assertEqual(report["overall"]["total_cost_usd"], 0.084)
         md, csv_path = self.scratch / "evaluation.md", self.scratch / "evaluation.csv"
         self.script("analytics.py", "export", "--md", md, "--csv", csv_path)
-        self.assertIn("Thanks!", md.read_text())
-        with csv_path.open(newline="") as stream:
+        self.assertIn("Thanks!", md.read_text(encoding="utf-8"))
+        with csv_path.open(newline="", encoding="utf-8") as stream:
             record = next(csv.DictReader(stream))
         self.assertEqual(record["total_tokens"], "90")
         self.assertEqual(record["total_cost_usd"], "0.084")

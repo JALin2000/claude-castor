@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE if (HERE / "telemetry.py").is_file() else HERE.parent / "mcp"))
 
 import telemetry
+from platform_support import utf8_stdio
 
 
 def safe_text(value):
@@ -48,6 +49,7 @@ def describe(task):
 
 
 def main():
+    utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, default=telemetry.default_state_root())
     parser.add_argument("--max-lines", type=int, default=3)

@@ -10,6 +10,7 @@ from pathlib import Path
 from statusline import describe, load_tasks, safe_text
 import telemetry
 from claude_stream import activities, decode_event
+from platform_support import utf8_stdio
 
 
 def dashboard(tasks):
@@ -70,6 +71,7 @@ def follow(args):
 
 
 def main():
+    utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, default=telemetry.default_state_root())
     parser.add_argument("--follow", nargs="?", const="", metavar="TASK_ID")

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 
@@ -24,7 +25,7 @@ class MCPProtocolTests(IsolatedTest):
         self.assertEqual(resources[0]["uri"], URI)
         self.assertEqual(resources[0]["mimeType"], "text/html;profile=mcp-app")
         page = client.request("resources/read", {"uri": URI})["result"]["contents"][0]
-        self.assertEqual(page["text"], (ROOT / "mcp/monitor.html").read_text())
+        self.assertEqual(page["text"], (ROOT / "mcp/monitor.html").read_text(encoding="utf-8"))
         self.assertEqual(client.request("resources/read", {"uri": "ui://missing"})["error"]["code"], -32002)
         self.assertEqual(self.value(client.call("claude_status")), {"tasks": [], "total": 0})
         snapshot = self.value(client.call("claude_monitor"))
@@ -68,9 +69,11 @@ class RoundTests(IsolatedTest):
         spec = ("# 修复 importer\n" + "⚙ very large prompt\n" * 30_000).encode()
         spec_file = self.scratch / "spec 文件.md"
         spec_file.write_bytes(spec)
+        shared = self.scratch / "%TEMP% !literal! & (共享)"
+        shared.mkdir()
         args = {"task_id": "large-spec", "workdir": str(self.workspace), "spec_file": str(spec_file),
                 "title": "Importer", "model": "sonnet", "effort": "medium",
-                "extra_writable_dirs": [str(self.scratch), str(self.home)]}
+                "extra_writable_dirs": [str(self.scratch), str(shared)]}
         response = self.value(client.call("claude_dispatch", args, progress="build"))
         self.assertEqual(response["session_id"], "session-123")
         self.assertEqual(response["effective_model"], "claude-actual")
@@ -92,11 +95,11 @@ class RoundTests(IsolatedTest):
         self.assertEqual(first["argv"], [
             "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
             "--json-schema", schema, "--model", "sonnet", "--effort", "medium",
-            "--add-dir", str(self.scratch), "--add-dir", str(self.home),
+            "--add-dir", str(self.scratch), "--add-dir", str(shared),
         ])
         paths = {key: Path(path) for key, path in response["artifacts"].items()}
         self.assertEqual(paths["prompt"].read_bytes(), spec)
-        self.assertIn(b"mock non-JSON stdout\n", paths["events"].read_bytes())
+        self.assertIn(b"mock non-JSON stdout", paths["events"].read_bytes().splitlines())
         self.assertIn("mock stderr diagnostic", paths["stderr"].read_text())
         self.assertEqual(read_json(paths["report"]), response["report"])
         self.assertEqual(response["report"]["files_changed"], ["example.txt"])
@@ -149,12 +152,12 @@ class RoundTests(IsolatedTest):
         self.assertTrue(detail["prompts"][0]["truncated"])
         self.assertTrue(any(item["title"] == "Tool finished" for item in detail["messages"]))
         self.assertEqual(snap["analytics"]["overall"]["total_cost_usd"], 0.084)
-        record = json.loads((self.state / "telemetry.jsonl").read_text())
+        record = read_json(self.state / "telemetry.jsonl")
         self.assertEqual(record["total_cost_usd"], 0.084)
         self.assertEqual(record["cost_usd"], 0.042)
         self.assertEqual(record["rounds"][0]["user_first_prompt"], feedback_text)
-        self.assertIn("0.084", (self.state / "telemetry.csv").read_text())
-        self.assertIn("Cost (USD)", (self.state / "report.md").read_text())
+        self.assertIn("0.084", (self.state / "telemetry.csv").read_text(encoding="utf-8"))
+        self.assertIn("Cost (USD)", (self.state / "report.md").read_text(encoding="utf-8"))
 
     def test_fenced_json_and_assistant_usage_fallback(self):
         result = self.value(self.dispatch(self.client("fallback")))
@@ -218,7 +221,7 @@ class RoundTests(IsolatedTest):
         self.assertEqual(replayed["round"], 2)
 
     def test_path_discovery_and_duplicate_id(self):
-        client = self.client(CLAUDE_BIN="", PATH=str(self.mock.parent) + ":/usr/bin:/bin")
+        client = self.client(CLAUDE_BIN="", PATH=os.pathsep.join((str(self.mock.parent), os.environ.get("PATH", os.defpath))))
         self.value(self.dispatch(client))
         duplicate = self.dispatch(client)
         self.assertTrue(duplicate["isError"])
@@ -249,7 +252,7 @@ class RoundTests(IsolatedTest):
         heartbeat = self.trace.with_name("child-heartbeat")
         timestamp = heartbeat.stat().st_mtime_ns
         time.sleep(0.15)
-        self.assertEqual(heartbeat.stat().st_mtime_ns, timestamp, "SIGTERM-resistant child was still running")
+        self.assertEqual(heartbeat.stat().st_mtime_ns, timestamp, "Worker's child was still running")
         self.assertFalse(self.value(other.call("claude_cancel", {"task_id": "cancel-me"}))["cancelled"])
         self.assertEqual(self.script("statusline.py").stdout, "")
 

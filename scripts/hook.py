@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Display Claude wakeup telemetry and capture first replies in Antigravity."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +13,8 @@ HERE = Path(__file__).resolve().parent
 MODULE_DIR = HERE if (HERE / "telemetry.py").is_file() else HERE.parent / "mcp"
 if str(MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(MODULE_DIR))
+
+from platform_support import WINDOWS, is_windows_reserved, utf8_stdio
 
 CLAUDE_TOOLS = ("claude_dispatch", "claude_resume")
 LAUNCH = re.compile(r"Tool is running as a background task with task id:\s*(\S+)")
@@ -28,7 +29,8 @@ DECODER = json.JSONDecoder()
 
 
 def safe_conversation_id(conversation_id):
-    return re.sub(r"[^a-zA-Z0-9._-]+", "_", conversation_id).strip("._")[:120] or "default"
+    name = re.sub(r"[^a-zA-Z0-9._-]+", "_", conversation_id).strip("._")[:120] or "default"
+    return "_" + name if WINDOWS and is_windows_reserved(name) else name
 
 
 def user_prompt(content):
@@ -310,8 +312,9 @@ def update_state(state_path, conversation_id, transcript_path, state_root, live_
 
 
 def main():
-    from telemetry import default_state_root
+    from telemetry import default_state_root, file_lock
 
+    utf8_stdio()
     payload = json.load(sys.stdin)
     if not isinstance(payload, dict) or payload.get("hookEventName") not in (None, "PreInvocation"):
         return
@@ -329,8 +332,7 @@ def main():
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     state_path = directory / (safe_conversation_id(conversation_id) + ".json")
     # Keep overlapping invocations from advancing the same cursor independently.
-    with state_path.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with file_lock(state_path.with_suffix(".lock")):
         summaries = update_state(state_path, conversation_id, transcript_path, state_root, live_input)
     if summaries:
         return {"injectSteps": [{"systemMessage": {

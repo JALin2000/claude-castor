@@ -8,10 +8,12 @@ Claude Castor connects **Gemini in Antigravity** as architect and reviewer with 
 
 ## Quickstart
 
-You need **Python 3.9+**, **Git**, a current and logged-in **Claude Code CLI** (`claude`), and **Antigravity** on macOS or Linux. Set `CLAUDE_CASTOR_REPO_URL` to the clone URL of the GitHub repository or fork you are using.
+Claude Castor supports **macOS, Linux, and native Windows**. WSL2 also works with the Linux instructions. You need **Python 3.9+**, **Git**, a current and logged-in **Claude Code CLI** (`claude`), and **Antigravity**.
+
+### macOS and Linux
 
 ```sh
-git clone "$CLAUDE_CASTOR_REPO_URL" claude-castor && cd claude-castor && ./scripts/install.sh
+git clone https://github.com/JALin2000/claude-castor.git && cd claude-castor && ./scripts/install.sh
 ```
 
 Reload Antigravity, then verify the installation from the checkout.
@@ -20,13 +22,21 @@ Reload Antigravity, then verify the installation from the checkout.
 python3 scripts/doctor.py
 ```
 
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/JALin2000/claude-castor.git; cd claude-castor; .\scripts\install.ps1
+```
+
+You can also run `python scripts/install.py` directly from the checkout. Reload Antigravity, then run `python scripts/doctor.py`. Use `python` in place of `python3` in the examples below if that is how Python is installed on Windows.
+
 Ask Gemini to use the `claude-orchestrator` skill for a scoped implementation task. Antigravity wakes Gemini when Claude returns the result. Open **Claude Monitor** from the tool or in Antigravity’s app panel to follow the session. For platform setup and Claude flags, see [Antigravity MCP](https://antigravity.google/docs/mcp/) and the [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference).
 
 ### Installer options
 
 | Flag | Effect |
 | --- | --- |
-| `--symlink` | Link installed artifacts to the checkout for development. |
+| `--symlink` | Link installed artifacts to the checkout for development. Windows requires permission to create symlinks, for example through Developer Mode. |
 | `--gemini-dir PATH` | Use an alternative Gemini root. Pass the same flag to Doctor. Local toolkit commands can use `--state-dir PATH/claude-castor`. |
 | `--python PATH`, `--claude-bin PATH` | Select the executables used by the integration. |
 | `--skip-gemini-md` | Skip changes to global instructions. |
@@ -60,7 +70,7 @@ All seven tools are eager. Antigravity applies the background settings in the MC
 | `claude_resume` | `always` | `task_id` or `session_id` plus its absolute `workdir`, and `feedback` or `feedback_file`. Optional `model` and `reasoning_effort` (alias `effort`). |
 | `claude_feedback` | `off` | `task_id` and any of `rating` (1–5), `verdict` (`accepted`, `rework`, `partial`, `rejected`, `abandoned`), `tags`, `notes`, and `user_first_prompt`. Use `round` to target a first reply to a specific round. |
 | `claude_status` | `off` | Optional `task_id` for one session or `limit` for a list (default 20). |
-| `claude_cancel` | `off` | `task_id`. Requests process-group termination with `SIGTERM` and escalates to `SIGKILL` after a grace period. |
+| `claude_cancel` | `off` | `task_id`. On macOS and Linux, sends `SIGTERM` to the process group and escalates to `SIGKILL` after a grace period. On Windows, requests process-tree termination with `taskkill /T /F`. |
 | `claude_cleanup_worktree` | `off` | `task_id`, optional `delete_branch` and `force` (both default to false). Force can discard local changes and delete an unmerged branch. |
 | `claude_monitor` | `off` | Open the MCP App or read a snapshot. Optional `limit` (default 20), `task_id`, and `include_detail` for the selected session. |
 
@@ -105,7 +115,7 @@ All analytics subcommands accept `--state-dir`. Backfill reconstructs records fr
 
 | Environment variable | Use |
 | --- | --- |
-| `CLAUDE_BIN` | Select the executable. Automatic discovery checks `PATH`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, and `~/.npm-global/bin`. |
+| `CLAUDE_BIN` | Select the Claude CLI executable or Windows `.cmd` / `.bat` launcher. Discovery checks `PATH` first. macOS and Linux also check `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, and `~/.npm-global/bin`. Windows also checks `%USERPROFILE%\.local\bin`, `%APPDATA%\npm`, `%LOCALAPPDATA%\Programs\claude`, and `%LOCALAPPDATA%\AnthropicClaude`. |
 | `CLAUDE_CASTOR_STATE_DIR` | Override the runtime state root for the server and local tools. |
 | `CLAUDE_CASTOR_MONITOR_HTML` | Override the MCP App’s HTML resource. |
 

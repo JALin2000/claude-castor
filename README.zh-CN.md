@@ -8,10 +8,12 @@ Claude Castor 让 **Antigravity 中的 Gemini** 负责架构设计和审查，�
 
 ## 快速开始
 
-在 macOS 或 Linux 上准备 **Python 3.9+**、**Git**、已登录且为近期版本的 **Claude Code CLI**（`claude`）以及 **Antigravity**。把 `CLAUDE_CASTOR_REPO_URL` 设为所用 GitHub 仓库或分支仓库的克隆地址。
+Claude Castor 支持 **macOS、Linux 和原生 Windows**。WSL2 也可按 Linux 步骤安装。请准备 **Python 3.9+**、**Git**、已登录且为近期版本的 **Claude Code CLI**（`claude`）以及 **Antigravity**。
+
+### macOS 和 Linux
 
 ```sh
-git clone "$CLAUDE_CASTOR_REPO_URL" claude-castor && cd claude-castor && ./scripts/install.sh
+git clone https://github.com/JALin2000/claude-castor.git && cd claude-castor && ./scripts/install.sh
 ```
 
 重新加载 Antigravity，再从仓库目录运行检查。
@@ -20,13 +22,21 @@ git clone "$CLAUDE_CASTOR_REPO_URL" claude-castor && cd claude-castor && ./scrip
 python3 scripts/doctor.py
 ```
 
+### Windows（PowerShell）
+
+```powershell
+git clone https://github.com/JALin2000/claude-castor.git; cd claude-castor; .\scripts\install.ps1
+```
+
+也可在仓库目录直接运行 `python scripts/install.py`。重新加载 Antigravity 后，运行 `python scripts/doctor.py` 检查安装。如果 Windows 上的 Python 命令是 `python`，下文示例中的 `python3` 也可替换为 `python`。
+
 让 Gemini 使用 `claude-orchestrator` 技能委派一项范围明确的实现工作。Claude 返回结果时，Antigravity 会唤醒 Gemini。通过工具或 Antigravity 应用面板打开 **Claude Monitor** 即可查看会话进度。参阅 [Antigravity MCP 文档](https://antigravity.google/docs/mcp/)和 [Claude Code CLI 参考](https://code.claude.com/docs/en/cli-reference)。
 
 ### 安装选项
 
 | 选项 | 用途 |
 | --- | --- |
-| `--symlink` | 将安装文件链接到仓库，便于开发。 |
+| `--symlink` | 将安装文件链接到仓库，便于开发。Windows 需要创建符号链接的权限，例如启用开发人员模式。 |
 | `--gemini-dir PATH` | 指定 Gemini 根目录。运行 Doctor 时也需传入同一选项。本地工具可用 `--state-dir PATH/claude-castor`。 |
 | `--python PATH`、`--claude-bin PATH` | 指定集成使用的可执行文件。 |
 | `--skip-gemini-md` | 跳过全局协作说明。 |
@@ -60,7 +70,7 @@ python3 scripts/install.py --uninstall
 | `claude_resume` | `always` | 指定 `task_id`，或同时指定 `session_id` 和绝对路径 `workdir`。提供 `feedback` 或 `feedback_file`，可选 `model` 和 `reasoning_effort`（别名 `effort`）。 |
 | `claude_feedback` | `off` | 指定 `task_id`，按需提供 `rating`（1–5 分）、`verdict`（`accepted`、`rework`、`partial`、`rejected`、`abandoned`）、`tags`、`notes` 或 `user_first_prompt`。用 `round` 为指定轮次记录首条回复。 |
 | `claude_status` | `off` | 用 `task_id` 查看单个会话，或用 `limit` 限制列表长度（默认 20）。 |
-| `claude_cancel` | `off` | 按 `task_id` 向进程组请求发送 `SIGTERM`，等待宽限期后用 `SIGKILL` 终止残留进程。 |
+| `claude_cancel` | `off` | 按 `task_id` 取消任务。macOS 和 Linux 向进程组发送 `SIGTERM`，等待宽限期后用 `SIGKILL` 终止残留进程。Windows 使用 `taskkill /T /F` 请求终止进程树。 |
 | `claude_cleanup_worktree` | `off` | 按 `task_id` 移除托管工作树。可选 `delete_branch` 和 `force`，默认均为 false。强制清理可丢弃改动及删除未合并分支。 |
 | `claude_monitor` | `off` | 打开 MCP App 或返回快照。可选 `limit`（默认 20）、`task_id` 和 `include_detail`。 |
 
@@ -105,7 +115,7 @@ python3 scripts/analytics.py export --md ./evaluation.md --csv ./evaluation.csv
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `CLAUDE_BIN` | 指定 CLI。自动查找 `PATH`、`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin` 和 `~/.npm-global/bin`。 |
+| `CLAUDE_BIN` | 指定 Claude CLI 可执行文件或 Windows 上的 `.cmd` / `.bat` 启动脚本。自动查找优先检查 `PATH`。macOS 和 Linux 还会检查 `/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin` 和 `~/.npm-global/bin`。Windows 还会检查 `%USERPROFILE%\.local\bin`、`%APPDATA%\npm`、`%LOCALAPPDATA%\Programs\claude` 和 `%LOCALAPPDATA%\AnthropicClaude`。 |
 | `CLAUDE_CASTOR_STATE_DIR` | 覆盖服务及本地工具使用的状态根目录。 |
 | `CLAUDE_CASTOR_MONITOR_HTML` | 覆盖 MCP App 的 HTML 资源文件。 |
 

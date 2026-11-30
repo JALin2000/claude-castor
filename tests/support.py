@@ -106,15 +106,21 @@ class IsolatedTest(unittest.TestCase):
         self.workspace = self.scratch / "workspace"
         self.workspace.mkdir()
         self.trace = self.scratch / "calls.jsonl"
-        self.mock = self.scratch / "mock bin" / "claude"
+        self.mock = self.scratch / "mock bin" / ("claude.cmd" if os.name == "nt" else "claude")
         self.mock.parent.mkdir()
         fixture = ROOT / "tests/mock_claude.py"
-        self.mock.write_text(f"#!/bin/sh\nexec {shlex.quote(PYTHON)} {shlex.quote(str(fixture))} \"$@\"\n")
-        self.mock.chmod(0o755)
         self.env = {**os.environ, "HOME": str(self.home), "CLAUDE_BIN": str(self.mock),
                     "CLAUDE_CASTOR_STATE_DIR": str(self.state), "MOCK_CLAUDE_TRACE": str(self.trace),
+                    "PYTHONIOENCODING": "utf-8",
                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                     "GIT_TERMINAL_PROMPT": "0"}
+        if os.name == "nt":
+            self.mock.write_text('@echo off\n"%MOCK_PYTHON%" "%MOCK_SCRIPT%" %*\n', encoding="ascii")
+            self.env.update(USERPROFILE=str(self.home), MOCK_PYTHON=PYTHON, MOCK_SCRIPT=str(fixture))
+        else:
+            self.mock.write_text(f"#!/bin/sh\nexec {shlex.quote(PYTHON)} {shlex.quote(str(fixture))} \"$@\"\n",
+                                 encoding="utf-8")
+            self.mock.chmod(0o755)
         for key in ("CLAUDE_CASTOR_MONITOR_HTML", "MOCK_CLAUDE_MODE", "XDG_CONFIG_HOME"):
             self.env.pop(key, None)
 

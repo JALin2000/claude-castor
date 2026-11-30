@@ -9,9 +9,16 @@ import shutil
 import stat
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "mcp"))
+
+from platform_support import (
+    WINDOWS, claude_search_path, command_paths, executable_path, powershell_literal, utf8_stdio,
+    windows_script_command,
+)
+
 SERVER_NAME = "claude-castor"
 START_MARKER = "<!-- claude-castor:start -->"
 END_MARKER = "<!-- claude-castor:end -->"
@@ -26,25 +33,9 @@ TOOL_BACKGROUNDS = {
 }
 
 
-def executable_path(value):
-    if not value:
-        return None
-    found = shutil.which(os.path.expanduser(value))
-    return os.path.abspath(found) if found else None
-
-
 def find_claude():
-    configured = executable_path(os.environ.get("CLAUDE_BIN"))
-    if configured:
-        return configured
-    extra = (
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        str(Path.home() / ".local" / "bin"),
-        str(Path.home() / ".npm-global" / "bin"),
-    )
-    search = os.pathsep.join((os.environ.get("PATH") or os.defpath, *extra))
-    return shutil.which("claude", path=search)
+    search = claude_search_path(os.environ)
+    return executable_path(os.environ.get("CLAUDE_BIN"), search=search) or executable_path("claude", search=search)
 
 
 def server_entry(python, server, claude, state_override):
@@ -65,12 +56,16 @@ def server_entry(python, server, claude, state_override):
     }
 
 
-def hooks_entry(python, hook_path, state_override):
-    hook = shlex.quote(str(hook_path))
-    env = f"CLAUDE_CASTOR_STATE_DIR={shlex.quote(str(state_override))} " if state_override else ""
+def hooks_entry(python, hook_path, state_override, *, is_windows=WINDOWS):
+    if is_windows:
+        command = windows_script_command(python, hook_path, guard=True, state_override=state_override)
+    else:
+        hook = shlex.quote(str(hook_path))
+        env = f"CLAUDE_CASTOR_STATE_DIR={shlex.quote(str(state_override))} " if state_override else ""
+        command = f"[ ! -f {hook} ] || {env}{shlex.quote(str(python))} {hook}"
     return {
         "PreInvocation": [
-            {"type": "command", "command": f"[ ! -f {hook} ] || {env}{shlex.quote(str(python))} {hook}", "timeout": 5},
+            {"type": "command", "command": command, "timeout": 5},
         ],
     }
 
@@ -139,15 +134,9 @@ def hooks_update(path, entry):
     return raw, json_bytes(data)
 
 
-def owns_statusline(command, target):
-    if not isinstance(command, str):
-        return False
-    if command == str(target):
-        return True
-    try:
-        return str(target) in shlex.split(command)
-    except ValueError:
-        return False
+def owns_statusline(command, target, *, is_windows=WINDOWS):
+    target = PureWindowsPath(target) if is_windows else Path(target)
+    return command == str(target) or target in command_paths(command, is_windows=is_windows)
 
 
 def statusline_update(path, target, *, command=None, previous_file, force=False):
@@ -237,7 +226,7 @@ def atomic_write(path, data, mode=None):
         try:
             handle.write(data)
             handle.close()
-            if mode is not None:
+            if mode is not None and not WINDOWS:
                 temporary.chmod(mode)
             os.replace(temporary, path)
         finally:
@@ -254,7 +243,7 @@ def write_config_update(path, original, updated, dry_run):
             atomic_write(backup, original)
     print(f"Update {path}")
     if not dry_run:
-        mode = stat.S_IMODE(path.stat().st_mode) if original is not None else None
+        mode = stat.S_IMODE(path.stat().st_mode) if original is not None and not WINDOWS else None
         atomic_write(path, updated, mode)
 
 
@@ -267,13 +256,18 @@ def install_artifact(source, target, data, mode, dry_run):
             target.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=target.parent) as directory:
                 temporary = Path(directory) / target.name
-                temporary.symlink_to(source)
+                try:
+                    temporary.symlink_to(source)
+                except OSError as exc:
+                    if WINDOWS and getattr(exc, "winerror", None) == 1314:
+                        raise ValueError("Windows denied symlink creation. Enable Developer Mode or omit --symlink.") from exc
+                    raise
                 os.replace(temporary, target)
     elif (
         target.is_symlink()
         or not target.is_file()
         or target.read_bytes() != data
-        or stat.S_IMODE(target.stat().st_mode) != mode
+        or (not WINDOWS and stat.S_IMODE(target.stat().st_mode) != mode)
     ):
         print(f"Copy {source} -> {target}")
         if not dry_run:
@@ -340,6 +334,7 @@ def run(args):
         hook = hooks_entry(python, hook_target, state_override)
         for name, target, mode in (
             ("mcp/server.py", install_dir / "server.py", 0o755),
+            ("mcp/platform_support.py", install_dir / "platform_support.py", 0o644),
             ("mcp/claude_stream.py", install_dir / "claude_stream.py", 0o644),
             ("mcp/monitor.html", install_dir / "monitor.html", 0o644),
             ("mcp/telemetry.py", install_dir / "telemetry.py", 0o644),
@@ -354,11 +349,11 @@ def run(args):
             artifacts.append((source, target, None if args.symlink else source.read_bytes(), mode))
         if args.install_statusline:
             statusline = REPO_ROOT / "scripts" / "statusline.py"
-            command = [python, str(statusline_target)]
-            if state_override:
-                command += ["--state-dir", str(state_override)]
+            status_args = ["--state-dir", str(state_override)] if state_override else []
+            command = (windows_script_command(python, statusline_target, status_args) if WINDOWS else
+                       shlex.join([python, str(statusline_target), *status_args]))
             raw_settings, updated_settings, prior_statusline = statusline_update(
-                cli_settings, statusline_target, command=shlex.join(command),
+                cli_settings, statusline_target, command=command,
                 previous_file=previous_statusline, force=args.force_statusline,
             )
             artifacts.append((statusline, statusline_target, None if args.symlink else statusline.read_bytes(), 0o755))
@@ -384,7 +379,9 @@ def run(args):
         else:
             print(f"Update {rules_path}")
             if not args.dry_run:
-                mode = stat.S_IMODE(rules_path.stat().st_mode) if original_rules is not None else 0o644
+                mode = None
+                if not WINDOWS:
+                    mode = stat.S_IMODE(rules_path.stat().st_mode) if original_rules is not None else 0o644
                 atomic_write(rules_path, updated_rules.encode("utf-8"), mode)
     if args.uninstall:
         remove_directory(install_dir, args.dry_run)
@@ -400,10 +397,14 @@ def run(args):
         print(f"PreInvocation hook configured in {hooks_path}")
         print(f"Server, schema, and hook in {install_dir}")
         print(f"Skill in {skill_dir}")
-        print(f"Run python3 scripts/doctor.py --gemini-dir {shlex.quote(str(gemini))}")
+        if WINDOWS:
+            print(f"Run python scripts/doctor.py --gemini-dir {powershell_literal(gemini)} in PowerShell")
+        else:
+            print(f"Run python3 scripts/doctor.py --gemini-dir {shlex.quote(str(gemini))}")
 
 
 def main():
+    utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gemini-dir", type=Path, default=Path.home() / ".gemini")
     parser.add_argument("--python", metavar="PATH", help="Python executable for the MCP server and hook")

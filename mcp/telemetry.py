@@ -4,17 +4,26 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
-import fcntl
+import errno
 import json
 import os
 import re
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from claude_stream import ClaudeStream, finite_amount, reject_constant
+from platform_support import WINDOWS
+
+if WINDOWS:
+    import msvcrt
+    fcntl = None
+else:
+    import fcntl
+    msvcrt = None
 
 TOKEN_FIELDS = (
     "input_tokens", "cached_input_tokens", "output_tokens", "total_tokens",
@@ -38,12 +47,48 @@ def default_state_root() -> Path:
 LIVE = ("starting", "running")
 
 
+def lock_file(handle, *, blocking=True):
+    if msvcrt is None:
+        fcntl.flock(handle, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    # Windows can lock beyond EOF, including byte zero of an empty file.
+    handle.seek(0)
+    while True:
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            if not blocking:
+                raise BlockingIOError(errno.EAGAIN, "File is locked") from exc
+            time.sleep(0.05)
+
+
+def unlock_file(handle):
+    if msvcrt is None:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    else:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+@contextmanager
+def file_lock(path: Path, *, blocking=True, create=True):
+    with path.open("a+b" if create else "r+b") as handle:
+        lock_file(handle, blocking=blocking)
+        try:
+            yield
+        finally:
+            unlock_file(handle)
+
+
 def round_is_live(task_dir: Path, meta: dict) -> bool:
     if meta.get("status") not in LIVE:
         return False
     try:
-        with (task_dir / ".round.lock").open("r") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with file_lock(task_dir / ".round.lock", blocking=False, create=False):
+            return False
     except BlockingIOError:
         return True
     except FileNotFoundError:
@@ -60,8 +105,7 @@ def transaction(state_root: Path):
     """Serialize read-modify-write across MCP threads and local CLI processes."""
     with LOCK:
         state_root.mkdir(parents=True, exist_ok=True)
-        with (state_root / ".telemetry.lock").open("a") as lock_file:
-            fcntl.flock(lock_file, fcntl.LOCK_EX)
+        with file_lock(state_root / ".telemetry.lock"):
             yield
 
 
@@ -76,7 +120,16 @@ def atomic_output(path: Path):
     try:
         with stream:
             yield stream
-        os.replace(temp, path)
+        # Windows readers can briefly prevent renaming an open destination.
+        deadline = time.monotonic() + 1.0
+        while True:
+            try:
+                os.replace(temp, path)
+                break
+            except PermissionError as exc:
+                if not WINDOWS or getattr(exc, "winerror", None) not in (5, 32) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
     finally:
         temp.unlink(missing_ok=True)
 

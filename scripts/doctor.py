@@ -5,15 +5,17 @@ import argparse
 import json
 import os
 import queue
-import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 import threading
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "mcp"))
+
+from platform_support import WINDOWS, claude_search_path, command_paths, executable_path, spawn_command, utf8_stdio
+
 SERVER_NAME = "claude-castor"
 TIMEOUT = 5
 MONITOR_URI = "ui://claude-castor/monitor.html"
@@ -40,10 +42,11 @@ def reject_json_constant(value):
 
 def probe_version(name, executable):
     try:
+        command, env = spawn_command([str(executable), "--version"], os.environ)
         result = subprocess.run(
-            [executable, "--version"], capture_output=True, text=True, errors="replace", timeout=TIMEOUT
+            command, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         return check(name, "FAIL", str(exc))
     output = result.stdout.strip() or result.stderr.strip()
     if result.returncode:
@@ -78,21 +81,15 @@ def check_claude(args, entry):
     env = entry.get("env")
     configured = env.get("CLAUDE_BIN") if isinstance(env, dict) else None
     candidates = (args.claude_bin,) if args.claude_bin else (os.environ.get("CLAUDE_BIN"), configured)
+    search = claude_search_path(os.environ)
     for candidate in candidates:
         if isinstance(candidate, str) and candidate:
-            executable = shutil.which(os.path.expanduser(candidate))
+            executable = executable_path(candidate, search=search)
             if executable:
                 return probe_version("claude_cli", executable)
     if args.claude_bin:
         return check("claude_cli", "FAIL", f"Claude executable not found: {args.claude_bin}")
-    search = os.pathsep.join((
-        os.environ.get("PATH") or os.defpath,
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        str(Path.home() / ".local" / "bin"),
-        str(Path.home() / ".npm-global" / "bin"),
-    ))
-    executable = shutil.which("claude", path=search)
+    executable = executable_path("claude", search=search)
     if executable:
         return probe_version("claude_cli", executable)
     return check(
@@ -105,7 +102,8 @@ def check_files(name, server, skill, analytics, hook_script):
     schema = server.with_name("report.schema.json")
     try:
         for path in (server, schema, server.with_name("telemetry.py"), server.with_name("claude_stream.py"),
-                     server.with_name("monitor.html"), analytics, hook_script, skill):
+                     server.with_name("platform_support.py"), server.with_name("monitor.html"),
+                     analytics, hook_script, skill):
             if not path.is_file():
                 raise ValueError(f"Missing file: {path}")
         data = json.loads(schema.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
@@ -121,7 +119,7 @@ def check_files(name, server, skill, analytics, hook_script):
     return check(name, "PASS", f"Server, report schema, telemetry, analytics, hook, and skill found ({server.parent})")
 
 
-def check_hooks(hooks_path, hook_script):
+def check_hooks(hooks_path, hook_script, *, is_windows=WINDOWS):
     name = "hooks_config"
     try:
         data = json.loads(hooks_path.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
@@ -129,17 +127,13 @@ def check_hooks(hooks_path, hook_script):
         return check(name, "FAIL", f"{hooks_path}: {exc}")
     entry = data.get(SERVER_NAME) if isinstance(data, dict) else None
     handlers = entry.get("PreInvocation") if isinstance(entry, dict) else None
+    target = PureWindowsPath(hook_script) if is_windows else Path(hook_script)
     if isinstance(handlers, list):
         for handler in handlers:
             if not isinstance(handler, dict) or handler.get("type") not in (None, "command"):
                 continue
-            command = handler.get("command")
-            if isinstance(command, str):
-                try:
-                    if str(hook_script) in shlex.split(command, comments=True):
-                        return check(name, "PASS", str(hooks_path))
-                except ValueError:
-                    continue
+            if target in command_paths(handler.get("command"), is_windows=is_windows, comments=True):
+                return check(name, "PASS", str(hooks_path))
     return check(name, "FAIL", f"{hooks_path}: {SERVER_NAME}.PreInvocation must reference {hook_script}")
 
 
@@ -152,7 +146,7 @@ def check_rules(path):
     return check("gemini_rules", "WARN", f"{path} does not mention {SERVER_NAME}")
 
 
-def check_cli_statusline(path):
+def check_cli_statusline(path, *, is_windows=WINDOWS):
     try:
         settings = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
         statusline = settings.get("statusLine") if isinstance(settings, dict) else None
@@ -161,11 +155,9 @@ def check_cli_statusline(path):
         command = None
     except (OSError, ValueError) as exc:
         return check("cli_statusline", "INFO", f"Optional status line could not be checked in {path}: {exc}")
-    try:
-        parts = shlex.split(command) if isinstance(command, str) else []
-    except ValueError:
-        parts = []
-    if any(Path(part).parts[-2:] == (SERVER_NAME, "statusline.py") for part in parts):
+    path_type = PureWindowsPath if is_windows else Path
+    suffix = path_type(SERVER_NAME, "statusline.py")
+    if any(path_type(*part.parts[-2:]) == suffix for part in command_paths(command, is_windows=is_windows)):
         return check("cli_statusline", "PASS", f"Claude Castor status line configured in {path}")
     return check("cli_statusline", "INFO", "Optional Claude Castor status line can be installed with --install-statusline")
 
@@ -323,6 +315,7 @@ def check_handshake(server, python=sys.executable, server_env=None):
 
 
 def main():
+    utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gemini-dir", type=Path, default=Path.home() / ".gemini")
     parser.add_argument("--repo-only", action="store_true", help="Check the repository without using an installation")

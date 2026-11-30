@@ -2,11 +2,9 @@
 """Run Claude Castor over newline-delimited MCP stdio."""
 
 import datetime as dt
-import fcntl
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -14,13 +12,14 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import telemetry
 from claude_stream import (
     ClaudeStream, activities, compact, decode_event, finite_amount, nonempty_string, reject_constant,
 )
+from platform_support import WINDOWS, claude_search_path, executable_path, is_windows_reserved, spawn_command, utf8_stdio
 from telemetry import LIVE, round_is_live
 
 SERVER_NAME = "claude-castor"
@@ -69,18 +68,16 @@ def note(message):
 
 def claude_environment():
     env = os.environ.copy()
-    extra = ("/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local/bin"),
-             str(Path.home() / ".npm-global/bin"))
-    env["PATH"] = os.pathsep.join((env.get("PATH") or os.defpath, *extra))
+    env["PATH"] = claude_search_path(env)
     return env
 
 
 def claude_binary(env):
-    configured = os.path.expanduser(env.get("CLAUDE_BIN") or "claude")
-    path = shutil.which(configured, path=env["PATH"])
+    configured = env.get("CLAUDE_BIN") or "claude"
+    path = executable_path(configured, search=env["PATH"])
     if not path:
         raise ValueError(f"Claude Code executable {configured!r} not found. Set CLAUDE_BIN or add claude to PATH.")
-    return os.path.abspath(path)
+    return path
 
 
 def task_identifier(value):
@@ -88,6 +85,8 @@ def task_identifier(value):
         raise ValueError("task_id must have 1–96 letters, digits, dots, underscores or hyphens and start with a letter or digit")
     if ".." in value or value.endswith((".", ".lock")):
         raise ValueError("task_id must be usable in a Git branch name")
+    if WINDOWS and is_windows_reserved(value):
+        raise ValueError("task_id must be usable as a Windows directory name")
     return value
 
 
@@ -100,23 +99,18 @@ def round_lease(task_dir, *, create=False):
     """Hold the task lease from setup through telemetry commit or worktree cleanup."""
     if create:
         task_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
-        handle = (task_dir / ".round.lock").open("a")
-    except FileNotFoundError as exc:
-        raise ValueError(f"Task not found: {task_dir.name}") from exc
-    with handle:
+    with ExitStack() as stack:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stack.enter_context(telemetry.file_lock(task_dir / ".round.lock", blocking=False))
+        except FileNotFoundError as exc:
+            raise ValueError(f"Task not found: {task_dir.name}") from exc
         except BlockingIOError as exc:
             raise ValueError(f"Task {task_dir.name!r} is busy") from exc
         yield
 
 
-@contextmanager
 def cancellation_lock(task_dir):
-    with (task_dir / ".cancel.lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+    return telemetry.file_lock(task_dir / ".cancel.lock")
 
 
 def git(args, cwd, *, required=False, timeout=20):
@@ -284,6 +278,25 @@ def tail_text(path, limit=4000):
 
 
 def kill_group(process):
+    if WINDOWS:
+        system_root = os.environ.get("SystemRoot")
+        taskkill = str(Path(system_root, "System32", "taskkill.exe")) if system_root else "taskkill"
+        try:
+            subprocess.run([taskkill, "/PID", str(process.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        return
+
     def group_signal(signum):
         try:
             os.killpg(process.pid, signum)
@@ -348,9 +361,15 @@ def run_worker(command, env, workdir, prompt, task_dir, meta, observed, progress
         if cancel.is_set() or stopping.is_set() or marker.exists():
             return None, problems
         try:
+            command, env = spawn_command(command, env)
+            if WINDOWS:
+                flags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                options = {"creationflags": flags}
+            else:
+                options = {"start_new_session": True}
             process = subprocess.Popen(command, cwd=workdir, env=env, stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
-        except OSError as exc:
+                                       stdout=subprocess.PIPE, stderr=stderr, **options)
+        except (OSError, ValueError) as exc:
             stderr.write((str(exc) + "\n").encode("utf-8", "replace"))
             return None, [str(exc)]
 
@@ -554,7 +573,8 @@ def cleanup_worktree(args):
         branch = worktree["branch"]
         force = args.get("force", False)
         listing = git(["worktree", "list", "--porcelain", "-z"], repo, required=True)
-        if f"worktree {path}" in listing.split("\0"):
+        registered = [Path(item[len("worktree "):]) for item in listing.split("\0") if item.startswith("worktree ")]
+        if Path(path) in registered:
             flags = ["--force"] if force else []
             git(["worktree", "remove", *flags, path], repo, required=True, timeout=45)
         elif Path(path).exists():
@@ -753,7 +773,7 @@ DESCRIPTIONS = {
     "claude_resume": "Send review feedback to a Claude Code session in its working directory. Wait for reactive wakeup.",
     "claude_feedback": "Save a rating, verdict, tags, notes or the user's first reply for a task round.",
     "claude_status": "Inspect one task or list recent tasks on explicit request.",
-    "claude_cancel": "Request SIGTERM followed by SIGKILL for a running Claude Code process group.",
+    "claude_cancel": "Request termination of a running Claude Code process tree.",
     "claude_cleanup_worktree": "Remove a managed worktree. Optionally delete its branch. Force can discard changes.",
     "claude_monitor": "Open Claude Monitor or return a task, activity and analytics snapshot.",
 }
@@ -912,8 +932,11 @@ def shutdown(_signal, _frame):
 
 
 def main():
-    signal.signal(signal.SIGTERM, shutdown)
-    signal.signal(signal.SIGINT, shutdown)
+    utf8_stdio()
+    for name in ("SIGTERM", "SIGINT"):
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            signal.signal(signum, shutdown)
     try:
         for line in sys.stdin.buffer:
             if not line.strip():
